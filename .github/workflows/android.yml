@@ -4,12 +4,10 @@ on:
   push:
     branches:
       - main
-      - master
 
   pull_request:
     branches:
       - main
-      - master
 
   workflow_dispatch:
 
@@ -30,19 +28,39 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify Android project
+      - name: Extract Android project
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -f "settings.gradle.kts" ]; then
-            echo "ERROR: settings.gradle.kts tidak ditemukan di root repository"
-            find . -maxdepth 4 -type f | sort
+
+          if [ ! -f "AdBlockBrowser.zip" ]; then
+            echo "ERROR: AdBlockBrowser.zip tidak ditemukan di root repository"
+            ls -la
             exit 1
           fi
-          if [ ! -f "app/build.gradle.kts" ]; then
-            echo "ERROR: app/build.gradle.kts tidak ditemukan"
+
+          mkdir -p extracted
+          unzip -oq AdBlockBrowser.zip -d extracted
+
+          # Cari folder proyek berdasarkan settings.gradle.kts,
+          # sehingga tetap bekerja jika ZIP memiliki folder pembungkus.
+          SETTINGS_FILE="$(find extracted -type f -name settings.gradle.kts -print -quit)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: settings.gradle.kts tidak ditemukan di dalam AdBlockBrowser.zip"
+            find extracted -maxdepth 5 -type f | sort
             exit 1
           fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: app/build.gradle.kts tidak ditemukan di $PROJECT_DIR"
+            find "$PROJECT_DIR" -maxdepth 4 -type f | sort
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found at: $PROJECT_DIR"
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -53,58 +71,60 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Check Android SDK
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-          SDKMANAGER="$(command -v sdkmanager || true)"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
           if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1)"
-          fi
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
             echo "ERROR: sdkmanager tidak ditemukan"
-            find "$ANDROID_HOME/cmdline-tools" -maxdepth 4 -type f 2>/dev/null | sort || true
             exit 1
           fi
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          "$SDKMANAGER" --version
-
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
           yes | "$SDKMANAGER" --licenses || true
-
-      - name: Install Android SDK packages
-        run: |
           "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0"
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.2'
+      - name: Prepare Gradle Wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          if [ ! -f "gradlew" ]; then
+            echo "ERROR: gradlew tidak ditemukan di proyek"
+            exit 1
+          fi
+
+          chmod +x gradlew
+          ./gradlew --version
 
       - name: Build Debug APK
-        run: gradle --no-daemon --stacktrace clean assembleDebug
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          ./gradlew --no-daemon --stacktrace clean assembleDebug
 
       - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
           if [ ! -f "$APK" ]; then
             echo "ERROR: APK tidak ditemukan"
-            find . -type f -name "*.apk" -print
+            find "$PROJECT_DIR" -type f -name "*.apk" -print
             exit 1
           fi
+
           ls -lh "$APK"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AdBlockBrowser-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
