@@ -22,7 +22,7 @@ jobs:
   build:
     name: Build AdBlock Browser APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -42,11 +42,9 @@ jobs:
           mkdir -p extracted
           unzip -oq AdBlockBrowser.zip -d extracted
 
-          # Cari folder proyek berdasarkan settings.gradle.kts,
-          # sehingga tetap bekerja jika ZIP memiliki folder pembungkus.
           SETTINGS_FILE="$(find extracted -type f -name settings.gradle.kts -print -quit)"
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: settings.gradle.kts tidak ditemukan di dalam AdBlockBrowser.zip"
+            echo "ERROR: settings.gradle.kts tidak ditemukan di dalam ZIP"
             find extracted -maxdepth 5 -type f | sort
             exit 1
           fi
@@ -55,32 +53,49 @@ jobs:
 
           if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
             echo "ERROR: app/build.gradle.kts tidak ditemukan di $PROJECT_DIR"
-            find "$PROJECT_DIR" -maxdepth 4 -type f | sort
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Android project found at: $PROJECT_DIR"
+          echo "Project detected: $PROJECT_DIR"
 
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      # Jangan gunakan android-actions/setup-android@v3 di sini.
+      # Action tersebut pada runner ini mencoba memasang paket SDK "tools"
+      # yang sudah tidak tersedia.
 
-      - name: Install Android SDK packages
+      - name: Locate Android SDK Manager
         shell: bash
         run: |
           set -euo pipefail
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
+
           if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager tidak ditemukan"
+            echo "ERROR: sdkmanager tidak ditemukan di $ANDROID_HOME"
+            find "$ANDROID_HOME" -maxdepth 5 -type f -name sdkmanager 2>/dev/null || true
             exit 1
           fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "Found: $SDKMANAGER"
+          "$SDKMANAGER" --version
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
           yes | "$SDKMANAGER" --licenses || true
+
+      - name: Install required Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
           "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-34" \
@@ -93,7 +108,7 @@ jobs:
           cd "$PROJECT_DIR"
 
           if [ ! -f "gradlew" ]; then
-            echo "ERROR: gradlew tidak ditemukan di proyek"
+            echo "ERROR: gradlew tidak ditemukan di dalam proyek"
             exit 1
           fi
 
